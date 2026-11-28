@@ -701,7 +701,8 @@ Object.assign(MANUAL_LABELS.ru, {overlay:'Свой видеофутаж',overlay
 Object.assign(MANUAL_LABELS.en, {overlay:'Custom video overlay',overlayPick:'Choose overlay',overlayNone:'No video overlay',overlayOpacity:'Overlay visibility',overlaySpeed:'Overlay speed',overlayHint:'Black-background video: dust, scratches or particles. Loops across the whole video, including the intro. Overlay audio is muted. 0.5× is half speed.'});
 const mt = k => MANUAL_LABELS[L][k];
 const manualMode = () => provs().includes('manual');
-const ORDER = {music:7, start:0, rewrite:0, tts:0, transcribe:1, scenes:1, style:2, prompts:2, refs:3, images:4, videos:5, render:6, subtitles:7, done:8};
+I18N.ru.stages.sound_edit = 'Звуковой монтаж'; I18N.en.stages.sound_edit = 'Audio timeline';
+const ORDER = {sound_edit:5, music:7, start:0, rewrite:0, tts:0, transcribe:1, scenes:1, style:2, prompts:2, refs:3, images:4, videos:5, render:6, subtitles:7, done:8};
 const STAGE_KEYS = ['rewrite','tts','transcribe','prompts','refs','images','videos','render','subtitles','music','done'];
 const RW_LINKS = {fastgen:'https://fast-gen.ai/', openai:'https://platform.openai.com/api-keys', anthropic:'https://console.anthropic.com/settings/keys', gemini:'https://aistudio.google.com/apikey'};
 const RW_PH = {fastgen:'ключ fast-gen (тот же, что для картинок)', openai:'sk-...', anthropic:'sk-ant-...', gemini:'AIza...', openrouter:'sk-or-...'};
@@ -1086,7 +1087,7 @@ function fmt(s) { const m = Math.floor(s / 60), ss = s % 60; return (m ? m + ' '
 function plural(n, f) { const m = n % 10, h = n % 100; return n + ' ' + (h >= 11 && h <= 14 ? f[2] : m === 1 ? f[0] : m >= 2 && m <= 4 ? f[1] : f[2]); }
 function buildStages(m) {
   if (manualMode()) {
-    $('stages').innerHTML = ['scenes','images','render', ...($('use_subs').checked ? ['subtitles'] : []), ...(renderMusicTracks.length && renderMusicVolume > 0 ? ['music'] : []),'done']
+    $('stages').innerHTML = ['scenes','images', ...(soundCSV || voiceGain!==100 || selectedClips.length || timingPath.toLowerCase().endsWith('.csv') ? ['sound_edit'] : []),'render', ...($('use_subs').checked ? ['subtitles'] : []), ...(!soundCSV && renderMusicTracks.length && renderMusicVolume > 0 ? ['music'] : []),'done']
       .map(k => `<li id="sg_${k}">${t('stages')[k]}</li>`).join('');
     return;
   }

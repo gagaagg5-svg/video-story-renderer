@@ -121,47 +121,91 @@ def mix(work, voice, gain, events, windows, progress):
             plan.append((output_end,b-a,voice,a,0,b-a,gain,0,0,False))
         output_end += b-a
     lanes = []
-    # FLAC concat demuxer needs identical channel layout, sample rate and bit depth.
-    encode = ['-ar',str(RATE),'-ac','2','-sample_fmt','s16','-c:a','flac']
-    silence = {}
-    def gap(n):
-        if n not in silence:
-            file = work / f's{n}.flac'
-            _run(['-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-af',f'atrim=end_sample={n}',*encode,str(file)])
-            silence[n]=file.name
-        return silence[n]
-    for i,(pos,n,path,offset,skip,length,vol,fi,fo,loop) in enumerate(sorted(plan,key=lambda e:e[0])):
-        progress('music',i,len(plan),'звуковой монтаж · '+Path(path).name)
+    for cue in sorted(plan,key=lambda e:e[0]):
+        pos,n = cue[:2]
         lane = next((ln for ln in lanes if ln[0]<=pos),None)
         if lane is None:
             lane=[0,[]]; lanes.append(lane)
-        if pos>lane[0]:
-            lane[1].append(gap(pos-lane[0]))
-        # For looping inputs seek on the repeated stream; for ordinary clips seek
-        # at the demuxer before decoding. Apply envelopes in cue-local time.
-        args = ['-stream_loop','-1'] if loop else (['-ss',fmt(offset+skip)] if offset+skip else [])
-        filters=['aresample=48000','aformat=channel_layouts=stereo']
-        if loop and offset+skip:
-            filters.append(f'atrim=start_sample={offset+skip}')
-        filters += [f'atrim=end_sample={n}', 'asetpts=PTS-STARTPTS',f'apad=whole_len={n}',f'volume={vol/100:.8f}']
-        # Start/end can fall inside a fade in a compressed preview.
-        if fi or fo:
-            f1 = f'clip((t+{fmt(skip)})/{fi:.9f},0,1)' if fi else '1'
-            f2 = f'clip(({fmt(length-skip)}-t)/{fo:.9f},0,1)' if fo else '1'
-            filters.append(f"volume='if(isnan(t),0,{f1}*{f2})':eval=frame")
-        file=work / f'e{i}.flac'
-        _run([*args,'-i',path,'-map','0:a:0','-af',','.join(filters),*encode,str(file)])
-        lane[1].append(file.name); lane[0]=pos+n
+        lane[1].append(cue); lane[0]=pos+n
     if not lanes:
         lanes=[[0,[]]]
+    import contextlib, tempfile, threading
+    import pipeline
+    # One continuous PCM stream per lane. Each source is decoded with its own
+    # headers. This avoids FLAC concatenation relying on block sizes from the
+    # first (often very short) silence file. Only compressed lanes touch disk.
+    zeros=bytes(65536)
+    def silence(pipe,samples):
+        size=samples*4
+        while size>0:
+            pipeline.check_cancel()
+            k=min(size,len(zeros)); pipe.write(zeros[:k]); size-=k
+    @contextlib.contextmanager
+    def child(args, **streams):
+        with tempfile.TemporaryFile() as log:
+            proc=subprocess.Popen([pipeline.ffmpeg_bin(),'-nostdin','-y','-v','error',*args],
+                                  stderr=log,creationflags=pipeline.NO_WINDOW,**streams)
+            finished=threading.Event()
+            def watch():
+                while not finished.wait(.15):
+                    if pipeline.CANCEL.is_set():
+                        if proc.poll() is None: proc.kill()
+                        return
+            thread=threading.Thread(target=watch,daemon=True);thread.start()
+            try:
+                yield proc
+                if proc.stdin: proc.stdin.close()
+                code=proc.wait()
+                pipeline.check_cancel()
+                if code:
+                    log.seek(0)
+                    raise RuntimeError('Звуковой монтаж: '+log.read().decode(errors='replace')[-750:])
+            finally:
+                finished.set()
+                if proc.poll() is None: proc.kill()
+                proc.wait()
+                if proc.stdout: proc.stdout.close()
+                if proc.stdin and not proc.stdin.closed:
+                    try: proc.stdin.close()
+                    except BrokenPipeError: pass
+                thread.join(timeout=2)
+                pipeline.check_cancel()
+    encode=['-ar',str(RATE),'-ac','2','-sample_fmt','s16','-c:a','flac']
     inputs=[]
-    for j,(end,parts) in enumerate(lanes):
-        # First input owns final duration. Other lanes end with their last cue.
-        if j==0 and end<output_end:
-            parts.append(gap(output_end-end))
-        sheet=work/f'l{j}.ffconcat'
-        sheet.write_text('ffconcat version 1.0\n'+''.join(f"file '{f}'\n" for f in parts),encoding='ascii')
-        inputs += ['-f','concat','-safe','1','-i',str(sheet)]
+    completed=0
+    for j,(_,items) in enumerate(lanes):
+        lane=work/f'l{j}.flac'
+        with child(['-f','s16le','-ar',str(RATE),'-ac','2','-i','pipe:0',*encode,str(lane)],
+                   stdin=subprocess.PIPE,stdout=subprocess.DEVNULL) as enc:
+            end=0
+            for pos,n,path,offset,skip,length,vol,fi,fo,loop in items:
+                progress('sound_edit',completed,len(plan),'звуковой монтаж · '+Path(path).name)
+                silence(enc.stdin,pos-end)
+                args = ['-stream_loop','-1'] if loop else (['-ss',fmt(offset+skip)] if offset+skip else [])
+                filters=['aresample=48000','aformat=channel_layouts=stereo']
+                if loop and offset+skip:
+                    filters.append(f'atrim=start_sample={offset+skip}')
+                filters += [f'atrim=end_sample={n}', 'asetpts=PTS-STARTPTS',f'volume={vol/100:.8f}']
+                if fi or fo:
+                    f1 = f'clip((t+{fmt(skip)})/{fi:.9f},0,1)' if fi else '1'
+                    f2 = f'clip(({fmt(length-skip)}-t)/{fo:.9f},0,1)' if fo else '1'
+                    filters.append(f"volume='if(isnan(t),0,{f1}*{f2})':eval=frame")
+                with child([*args,'-i',path,'-map','0:a:0','-af',','.join(filters),
+                            '-ar',str(RATE),'-ac','2','-f','s16le','pipe:1'],
+                           stdout=subprocess.PIPE) as dec:
+                    written=0
+                    while True:
+                        block=dec.stdout.read(65536)
+                        if not block: break
+                        pipeline.check_cancel()
+                        block=block[:max(0,4*n-written)]
+                        enc.stdin.write(block)
+                        written+=len(block)
+                silence(enc.stdin,n-written//4)
+                end=pos+n; completed+=1
+            if j==0:
+                silence(enc.stdin,output_end-end)
+        inputs += ['-i',str(lane)]
     out=work/'mix.flac'
     graph=''.join(f'[{j}:a]' for j in range(len(lanes)))+f'amix=inputs={len(lanes)}:duration=first:normalize=0,alimiter=limit=0.98:level=0:latency=1[a]'
     _run([*inputs,'-filter_complex',graph,'-map','[a]',*encode,str(out)])
