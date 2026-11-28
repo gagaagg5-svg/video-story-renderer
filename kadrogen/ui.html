@@ -830,7 +830,7 @@ function sceneEditRows(H) {
 function soundEditRows(H) {
   H.push(row(nt('2 · Тайминг музыки и звуков','2 · Music and sound timing'),'','<input type="text" readonly value="'+esc(soundCSV)+'" placeholder="CSV"><button id="sound_csv" onclick="pickSoundCSV()">'+nt('Выбрать CSV','Choose CSV')+'</button>'+(soundCSV?'<button class="ghost" onclick="soundCSV=\'\';renderAccess()">×</button>':'')));
   H.push(row(nt('Файлы музыки и звуков','Music and sound files'),'','<button onclick="pickSoundAssets()">'+nt('Добавить аудиофайлы','Add audio files')+'</button><span>'+soundAssets.length+'</span>'+(soundAssets.length?'<button class="ghost" onclick="soundAssets=[];renderAccess()">'+nt('Очистить список','Clear list')+'</button>':'')));
-  H.push('<div class="note" style="padding:4px 20px;white-space:normal">'+nt('Аудиофайлы можно положить рядом со вторым CSV. С этим CSV музыка звучит только в заданных интервалах, обычный плейлист не играет. Оба тайминга считаются от начала видео.','Audio files can also sit next to the second CSV. It replaces the playlist and plays cues only in their scheduled intervals. Both timelines start at the beginning of the video.')+'</div>');
+  H.push('<div class="note" style="padding:4px 20px;white-space:normal">'+nt('Аудиофайлы можно положить рядом со вторым CSV. Звуки по CSV и обычный музыкальный плейлист играют вместе. Для пауз в музыке уберите треки из плейлиста и задайте музыку в CSV. Оба тайминга считаются от начала видео.','Audio files can also sit next to the second CSV. Cues and the music playlist play together. For music pauses, clear the playlist and schedule music in the CSV. Both timelines start at the beginning of the video.')+'</div>');
 }
 
 async function pickTimingFile() {
@@ -923,7 +923,7 @@ function renderReview(script) {
       `<div><span>${mt('zoomSpeed')}</span><span>${zoomSeconds} с</span></div>` +
       `<div><span>${mt('film')}</span><span>${esc(mt(filmEffect === 'retro' ? 'filmRetro' : filmEffect === 'light' ? 'filmLight' : 'filmNone'))}${filmEffect !== 'none' ? ' · ' + filmIntensity + '%' : ''}</span></div>` +
       `<div><span>${mt('overlay')}</span><span>${overlayPath ? esc(overlayPath) + ' · ' + overlayOpacity + '% · ' + overlaySpeed + '×' : mt('overlayNone')}</span></div>` +
-      `<div><span>${t('render_music_title')}</span><span>${soundCSV ? nt('По таймингу','From cue sheet') : renderMusicTracks.length+' · '+renderMusicVolume+'%'}</span></div>` +
+      `<div><span>${t('render_music_title')}</span><span>${renderMusicTracks.length+' · '+renderMusicVolume+'%'+(soundCSV ? nt(' + звуки по CSV',' + CSV cues') : '')}</span></div>` +
       `<div><span>${mt('preview')}</span><span>${manualPreview ? mt('previewOn') : mt('previewOff')}</span></div>` +
       `<div><span>${t('o_motion')}</span><span>${$('use_motion').checked ? t('rv_yes') : t('rv_no')}</span></div>` +
       `<div><span>${t('o_subs')}</span><span>${$('use_subs').checked ? t('rv_yes') : t('rv_no')}</span></div>`;
@@ -1087,7 +1087,7 @@ function fmt(s) { const m = Math.floor(s / 60), ss = s % 60; return (m ? m + ' '
 function plural(n, f) { const m = n % 10, h = n % 100; return n + ' ' + (h >= 11 && h <= 14 ? f[2] : m === 1 ? f[0] : m >= 2 && m <= 4 ? f[1] : f[2]); }
 function buildStages(m) {
   if (manualMode()) {
-    $('stages').innerHTML = ['scenes','images', ...(soundCSV || voiceGain!==100 || selectedClips.length || timingPath.toLowerCase().endsWith('.csv') ? ['sound_edit'] : []),'render', ...($('use_subs').checked ? ['subtitles'] : []), ...(!soundCSV && renderMusicTracks.length && renderMusicVolume > 0 ? ['music'] : []),'done']
+    $('stages').innerHTML = ['scenes','images', ...(soundCSV || voiceGain!==100 || selectedClips.length || timingPath.toLowerCase().endsWith('.csv') ? ['sound_edit'] : []),'render', ...($('use_subs').checked ? ['subtitles'] : []), ...(renderMusicTracks.length && renderMusicVolume > 0 ? ['music'] : []),'done']
       .map(k => `<li id="sg_${k}">${t('stages')[k]}</li>`).join('');
     return;
   }

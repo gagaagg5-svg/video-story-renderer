@@ -86,3 +86,37 @@ with tempfile.TemporaryDirectory() as tmp:
             raise AssertionError('Invalid music options accepted')
         except ValueError: pass
     print('Music mix passed: four tracks in order, looping, adjustable gain, narration, unchanged video and cancellation')
+
+# Regression: a cue sheet must not suppress explicitly selected playlist tracks.
+import ast
+tree=ast.parse((ROOT/'app.py').read_text(encoding='utf-8'))
+api=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=='Api')
+start=next(n for n in api.body if isinstance(n,ast.FunctionDef) and n.name=='start')
+import copy
+probe=copy.deepcopy(start)
+probe.body=probe.body[:2]+[ast.Return(value=ast.Name(id='render_music',ctx=ast.Load()))]
+preamble=ast.fix_missing_locations(ast.Module(body=[probe],type_ignores=[]))
+scope={'opts':{'providers':['manual'],'edit':{'sound_csv':'sound.csv'},'render_music':{'tracks':tracks,'volume':49}}}
+# Run with existing fixture files below, outside the removed temporary directory.
+with tempfile.TemporaryDirectory() as temp:
+    root=Path(temp)
+    voice=root/'voice.wav'; cue=root/'cue.wav'; music=root/'music.wav'
+    for file,hz in ((voice,440),(cue,1500),(music,800)):
+        ff(['-f','lavfi','-i',f'sine=frequency={hz}:duration=4',file])
+    scope['opts']['render_music']['tracks']=[str(music)]
+    exec(compile(preamble,'app.py','exec'),scope)
+    scope['render_music']=scope['start'](None,scope['opts'])
+    assert scope['render_music']['volume']==49, 'CSV suppressed playlist'
+    import scene_edit
+    mixdir=root/'mix';mixdir.mkdir()
+    mixed=scene_edit.mix(mixdir,str(voice),100,[(str(cue),1,1,50,0,0,0,False)],[(0,4)],lambda *a:None)
+    source=root/'combined.mp4'
+    ff(['-f','lavfi','-i','color=s=320x180:r=25:d=4','-i',mixed,'-c:v','libx264','-preset','ultrafast','-c:a','aac','-shortest',source])
+    vhash=video_hash(source)
+    music_mix.apply(str(source),scope['render_music'])
+    assert video_hash(source)==vhash
+    segment=audio(source,'1.3')
+    for hz,minimum in ((440,.07),(1500,.035),(800,.035)):
+        assert amplitude(segment,hz)>minimum,(hz,amplitude(segment,hz))
+    assert amplitude(audio(source,'2.6'),1500)<.003,'SFX leaked outside its cue'
+    print('Combined CSV effects, playlist at 49%, preserved narration and exact SFX timing passed')

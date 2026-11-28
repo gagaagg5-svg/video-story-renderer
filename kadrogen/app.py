@@ -44,7 +44,7 @@ import pipeline
 import narration_tracks
 import manual_images
 
-VERSION = "1.8.0-scene-audio"
+VERSION = "1.8.1-music-sfx"
 # Публичная папка Google Диска с архивами VideoGen-x.y.z.zip. Программа при запуске смотрит список файлов
 # и предлагает скачать самую свежую версию. Пусто — проверка выключена.
 UPDATE_FOLDER_ID = ""  # An official update must not overwrite this customized build.
@@ -1325,8 +1325,7 @@ class Api:
     def start(self, opts):
         import music_mix
         try:
-            using_cues = "manual" in (opts.get("providers") or []) and (opts.get("edit") or {}).get("sound_csv")
-            render_music = None if using_cues else music_mix.validate(opts.get("render_music"))
+            render_music = music_mix.validate(opts.get("render_music"))
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         if "manual" in (opts.get("providers") or []):
