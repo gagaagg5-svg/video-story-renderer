@@ -44,7 +44,7 @@ import pipeline
 import narration_tracks
 import manual_images
 
-VERSION = "1.7.6-frame-lock-fix"
+VERSION = "1.8.0-scene-audio"
 # Публичная папка Google Диска с архивами VideoGen-x.y.z.zip. Программа при запуске смотрит список файлов
 # и предлагает скачать самую свежую версию. Пусто — проверка выключена.
 UPDATE_FOLDER_ID = ""  # An official update must not overwrite this customized build.
@@ -175,7 +175,7 @@ def estimate_plan(opts):
     cfg = load_cfg()
     if "manual" in (opts.get("providers") or []):
         try:
-            images = manual_images.list_images(opts.get("manual_folder") or "")
+            images = manual_images.list_images(opts.get("manual_folder") or "", (opts.get("edit") or {}).get("clips"))
             arrangement = narration_tracks.plan(opts.get("narration"))
             duration = arrangement["duration"] if arrangement else pipeline.audio_duration(opts.get("audio") or "")
             images, durations, opening = manual_images.resolve_full_timing(
@@ -703,7 +703,7 @@ def run_job(audio, provider, mode, style, use_refs, subtitles=False, motion=Fals
 
 def run_manual_job(audio, folder, motion, subtitles, timing_file=None,
                    intro_video=None, focus_points=None, zoom_seconds=18, film_effect="none",
-                   preview=False, film_intensity=50, overlay=None, render_music=None, arrangement=None):
+                   preview=False, film_intensity=50, overlay=None, render_music=None, arrangement=None, edit=None):
     keep_awake(True)
     pipeline.CANCEL.clear()
     try:
@@ -712,12 +712,12 @@ def run_manual_job(audio, folder, motion, subtitles, timing_file=None,
         pipeline.check_cancel()
         with LOCK:
             STATE["job_dir"] = manual_images.job_dir(audio) + ("_preview" if preview else "")
-            STATE["scenes"] = len(manual_images.list_images(folder)) + int(bool(intro_video))
+            STATE["scenes"] = len(manual_images.list_images(folder, (edit or {}).get("clips"))) + int(bool(intro_video))
         result = manual_images.make_video(audio, folder, motion=motion, subtitles=subtitles,
                                           progress_cb=progress_cb, timing_file=timing_file,
                                           intro_video=intro_video, focus_points=focus_points,
                                           zoom_seconds=zoom_seconds, film_effect=film_effect, preview=preview,
-                                          film_intensity=film_intensity, overlay=overlay)
+                                          film_intensity=film_intensity, overlay=overlay, edit=edit)
         if render_music:
             import music_mix
             music_mix.apply(result, render_music, progress_cb)
@@ -1130,6 +1130,15 @@ class Api:
         except ValueError as exc:
             return {"path": folder, "count": 0, "error": str(exc)}
 
+    def pick_scene_videos(self):
+        res = WINDOW.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=True,
+                                        file_types=("Видео (*.mp4;*.mov;*.mkv;*.webm)",))
+        return list(res) if isinstance(res,(list,tuple)) else ([str(res)] if res else [])
+
+    def pick_sound_timing(self):
+        res = WINDOW.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False, file_types=("Тайминг звука (*.csv)",))
+        return (res[0] if isinstance(res,(list,tuple)) else str(res)) if res else ""
+
     def pick_timing_file(self):
         res = WINDOW.create_file_dialog(webview.OPEN_DIALOG, allow_multiple=False,
                                         file_types=("Тайминг CSV или DaVinci XML (*.csv;*.xml)", "Все файлы (*.*)"))
@@ -1316,7 +1325,8 @@ class Api:
     def start(self, opts):
         import music_mix
         try:
-            render_music = music_mix.validate(opts.get("render_music"))
+            using_cues = "manual" in (opts.get("providers") or []) and (opts.get("edit") or {}).get("sound_csv")
+            render_music = None if using_cues else music_mix.validate(opts.get("render_music"))
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
         if "manual" in (opts.get("providers") or []):
@@ -1333,10 +1343,15 @@ class Api:
                 return {"ok": False, "error": "Выберите файл озвучки MP3."}
             try:
                 overlay = manual_images.validate_overlay(opts.get("overlay"))
-                images = manual_images.list_images(folder)
+                edit = opts.get("edit") or {}
+                images = manual_images.list_images(folder, edit.get("clips"))
                 arrangement = narration_tracks.plan(opts.get("narration"))
                 duration = arrangement["duration"] if arrangement else pipeline.audio_duration(audio)
-                manual_images.resolve_full_timing(images, timing_file, duration, intro_video)
+                ordered, _, _ = manual_images.resolve_full_timing(images, timing_file, duration, intro_video)
+                import scene_edit
+                scene_edit.clip_settings(ordered,timing_file,edit,intro_video)
+                scene_edit.cues(edit.get("sound_csv"),edit.get("assets") or [],duration)
+                scene_edit.number(edit.get("voice",100),"Громкость озвучки",0,100)
                 zoom_seconds = float(zoom_seconds)
                 if not 6 <= zoom_seconds <= 40:
                     raise ValueError("Время приближения: от 6 до 40 секунд.")
@@ -1362,7 +1377,7 @@ class Api:
             thread = threading.Thread(target=run_manual_job,
                                       args=(audio, folder, bool(opts.get("motion")), bool(opts.get("subtitles")),
                                             timing_file, intro_video, focus_points, zoom_seconds, film_effect,
-                                            preview, film_intensity, overlay, render_music, arrangement), daemon=True)
+                                            preview, film_intensity, overlay, render_music, arrangement, edit), daemon=True)
             thread.start()
             return {"ok": True}
         audio = (opts.get("audio") or "").strip().strip('"')
@@ -1899,11 +1914,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-
-
-
-
-
-

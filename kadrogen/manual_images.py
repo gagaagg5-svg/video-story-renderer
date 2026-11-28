@@ -387,7 +387,21 @@ def _natural_key(path):
             for part in re.split(r"(\d+)", os.path.basename(path))]
 
 
-def list_images(folder):
+def list_images(folder, clips=None):
+    if clips:
+        base = list_images(folder) if folder else []
+        seen = {os.path.normcase(os.path.abspath(p)) for p in base}
+        for clip in clips:
+            path = clip.get("path") or ""
+            if clip.get("kind") not in ("veo","title") or not os.path.isfile(path) or os.path.splitext(path)[1].lower() not in VIDEO_EXTENSIONS:
+                raise ValueError("Не найден выбранный видеоклип: "+path)
+            key = os.path.normcase(os.path.abspath(path))
+            if key not in seen:
+                base.append(path)
+                seen.add(key)
+        if len({os.path.basename(p).casefold() for p in base}) != len(base):
+            raise ValueError("У двух сцен одинаковое имя файла. Переименуйте одну из них для тайминга.")
+        return base
     if not os.path.isdir(folder):
         raise ValueError("Папка с изображениями не найдена. Выберите её снова.")
     paths = [os.path.join(folder, name) for name in os.listdir(folder)
@@ -469,10 +483,11 @@ def _import_images(paths, work_dir, progress, offset=0):
 
 def make_video(audio, folder, motion=False, subtitles=False, progress_cb=None, timing_file=None,
                intro_video=None, focus_points=None, zoom_seconds=18, film_effect="none",
-               preview=False, film_intensity=50, overlay=None):
+               preview=False, film_intensity=50, overlay=None, edit=None):
     if not os.path.isfile(audio):
         raise ValueError("Файл озвучки не найден. Выберите MP3 заново.")
-    paths = list_images(folder)
+    edit = edit or {}
+    paths = list_images(folder, edit.get("clips"))
     overlay = validate_overlay(overlay)
     progress = pipeline.Progress(progress_cb)
     pipeline.CANCEL.clear()
@@ -482,6 +497,27 @@ def make_video(audio, folder, motion=False, subtitles=False, progress_cb=None, t
     if duration <= 0:
         raise ValueError("Не удалось определить длину озвучки.")
     paths, durations, intro_length = resolve_full_timing(paths, timing_file, duration, intro_video)
+    scene_opts, events = {}, []
+    soundtrack, voice_gain = audio, 100
+    if edit or (timing_file and str(timing_file).lower().endswith(".csv") and
+                any(os.path.splitext(path)[1].lower() in VIDEO_EXTENSIONS for path in paths)):
+        import scene_edit
+        scene_opts = scene_edit.clip_settings(paths, timing_file, edit, intro_video)
+        voice_gain = scene_edit.number(edit.get("voice", 100), "Громкость озвучки", 0,100)
+        events = scene_edit.cues(edit.get("sound_csv"), edit.get("assets") or [], duration)
+        pos = 0.0
+        for path, length in (([(intro_video,intro_length)] if intro_video else []) + list(zip(paths,durations))):
+            volume = scene_opts.get(path, ("none",0))[1]
+            if volume and os.path.splitext(path)[1].lower() in VIDEO_EXTENSIONS and scene_edit.has_audio(path):
+                events.append((path,pos,length,volume,0,0,0,False))
+            pos += length
+    windows = []
+    pos = 0.0
+    for length in ([intro_length] if intro_video else []) + list(durations):
+        windows.append((pos,pos+min(3,length) if preview else pos+length))
+        pos += length
+    if not preview:
+        windows = [(0,duration)]
     if preview:
         intro_length = min(3.0, intro_length)
         durations = [min(3.0, value) for value in durations]
@@ -507,6 +543,7 @@ def make_video(audio, folder, motion=False, subtitles=False, progress_cb=None, t
     offset = int(bool(intro_video))
     if intro_video:
         scenes.append({"index": 0, "start": 0.0, "duration": intro_length})
+        scenes[-1]["video_motion"] = scene_opts.get(intro_video, ("none",0))[0]
         videos[0] = intro_video
         position = intro_length
     points = {}
@@ -524,7 +561,7 @@ def make_video(audio, folder, motion=False, subtitles=False, progress_cb=None, t
                        "focus": (x, y), "zoom_seconds": zoom_seconds, "zoom": bool(motion)})
         if os.path.splitext(paths[i])[1].lower() in VIDEO_EXTENSIONS:
             videos[i + offset] = paths[i]
-            scenes[-1].update(zoom=False, animation=True)
+            scenes[-1].update(zoom=False, animation=True, video_motion=scene_opts.get(paths[i], ("none",0))[0])
         position += length
     timeline_manifest = os.path.join(work_dir, "manual_timing.json")
     intro_stamp = ({"path": os.path.abspath(intro_video), "size": os.stat(intro_video).st_size,
@@ -533,6 +570,7 @@ def make_video(audio, folder, motion=False, subtitles=False, progress_cb=None, t
                       "mtime_ns": os.stat(overlay["path"]).st_mtime_ns} if overlay else None)
     render_state = {"durations": durations, "intro": intro_stamp, "intro_length": intro_length,
                     "preview": bool(preview), "focus": points,
+                    "clip_motion": [s.get("video_motion") for s in scenes],
                     "zoom_seconds": zoom_seconds, "motion": bool(motion),
                     "renderer": "opengl-mixed-animation-v2", "film_effect": film_effect,
                     "film_intensity": film_intensity,
@@ -555,7 +593,7 @@ def make_video(audio, folder, motion=False, subtitles=False, progress_cb=None, t
     def render_target(target):
         try:
             import gpu_render
-            gpu_render.render(scenes, image_dir, videos, audio, work_dir, target, progress,
+            gpu_render.render(scenes, image_dir, videos, soundtrack, work_dir, target, progress,
                               motion=motion, film=film_effect, film_intensity=film_intensity, overlay=overlay)
             return
         except Exception as exc:
@@ -563,7 +601,7 @@ def make_video(audio, folder, motion=False, subtitles=False, progress_cb=None, t
             pipeline.log(f"GPU-эффекты недоступны, резервный рендер: {exc}")
             progress("render", 0, 0, "резервный рендер · GPU-эффекты недоступны: " + str(exc)[:160])
         started = time.perf_counter()
-        pipeline.assemble_video(scenes, image_dir, videos, audio, work_dir, target, progress, motion=motion)
+        pipeline.assemble_video(scenes, image_dir, videos, soundtrack, work_dir, target, progress, motion=motion)
         if overlay and overlay["opacity"] > 0:
             progress("render", 0, 0, "накладываю видеофутаж · резервный рендер")
             apply_video_overlay(target, overlay)
@@ -573,35 +611,34 @@ def make_video(audio, folder, motion=False, subtitles=False, progress_cb=None, t
         pipeline.write_json(os.path.join(work_dir, "render_metrics.json"),
                             {"backend": "ffmpeg-fallback", "elapsed_seconds": round(time.perf_counter() - started, 3)})
 
-    if subtitles:
-        cfg = pipeline.load_config()
-        if cfg.get("fastgen_api_key"):
-            engine, client = "fastgen", pipeline.FastGen(cfg["fastgen_api_key"])
-        elif cfg.get("openai_api_key"):
-            engine, client = "whisper", pipeline.OpenAIClient(cfg["openai_api_key"])
+    import contextlib, tempfile
+    with contextlib.ExitStack() as stack:
+        if events or voice_gain != 100 or (preview and (edit.get("clips") or edit.get("sound_csv"))):
+            import scene_edit
+            mix_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="audio_", dir=work_dir))
+            soundtrack = scene_edit.mix(mix_dir, audio, voice_gain, events, windows, progress)
+        if subtitles:
+            cfg = pipeline.load_config()
+            if cfg.get("fastgen_api_key"):
+                engine, client = "fastgen", pipeline.FastGen(cfg["fastgen_api_key"])
+            elif cfg.get("openai_api_key"):
+                engine, client = "whisper", pipeline.OpenAIClient(cfg["openai_api_key"])
+            else:
+                raise ValueError("Для субтитров нужен ключ fast-gen или OpenAI для распознавания речи.")
+            transcript = pipeline.transcribe(engine, client, audio, work_dir, progress, duration)
+            raw = os.path.join(work_dir, "nosubs.mp4")
+            render_target(raw)
+            pipeline.check_cancel()
+            progress("subtitles", 0, 1, "накладываю субтитры")
+            sub_dir = os.path.join(output_dir, "subtitles")
+            os.makedirs(sub_dir, exist_ok=True)
+            srt = os.path.join(sub_dir, base + ".srt")
+            pipeline.subs.write_srt(transcript["words"], srt)
+            pipeline.subs.burn(pipeline.ffmpeg_bin(), raw, srt, result + ".tmp.mp4", pipeline.NO_WINDOW)
+            os.replace(result + ".tmp.mp4", result)
+            progress("subtitles", 1, 1, "субтитры готовы")
         else:
-            raise ValueError("Для субтитров нужен ключ fast-gen или OpenAI для распознавания речи.")
-        transcript = pipeline.transcribe(engine, client, audio, work_dir, progress, duration)
-        raw = os.path.join(work_dir, "nosubs.mp4")
-        render_target(raw)
-        pipeline.check_cancel()
-        progress("subtitles", 0, 1, "накладываю субтитры")
-        sub_dir = os.path.join(output_dir, "subtitles")
-        os.makedirs(sub_dir, exist_ok=True)
-        srt = os.path.join(sub_dir, base + ".srt")
-        pipeline.subs.write_srt(transcript["words"], srt)
-        pipeline.subs.burn(pipeline.ffmpeg_bin(), raw, srt, result + ".tmp.mp4", pipeline.NO_WINDOW)
-        os.replace(result + ".tmp.mp4", result)
-        progress("subtitles", 1, 1, "субтитры готовы")
-    else:
-        render_target(result)
+            render_target(result)
     pipeline.cleanup_job(work_dir)
     progress("done", 1, 1, f"готово: {result}")
     return result
-
-
-
-
-
-
-

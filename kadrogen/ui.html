@@ -752,7 +752,7 @@ function syncManualMode() {
 document.querySelectorAll('input[name=prov]').forEach(r => r.addEventListener('change', () => {
   if (r.checked && r.value === 'manual') document.querySelectorAll('input[name=prov]:not([value=manual])').forEach(x => x.checked = false);
   if (r.checked && r.value !== 'manual') document.querySelector('input[name=prov][value=manual]').checked = false;
-  syncManualMode(); $('hint1').textContent = manualMode() ? mt('empty') : t('hint1'); $('hint1').style.color = '';
+  syncManualMode(); $('hint1').textContent = manualMode() ? nt('Выберите озвучку и добавьте папку кадров или видеосцены. Для видеосцен нужен тайминг сцен.', 'Choose narration and add an image folder or video scenes. Video scenes require scene timing.') : t('hint1'); $('hint1').style.color = '';
   pywebview.api.save_config({providers: provs(), mode: mode()});
 }));
 document.querySelectorAll('input[name=mode]').forEach(r => r.addEventListener('change', () => { mark(); drawVf(); pywebview.api.save_config({mode: mode()}); }));
@@ -796,6 +796,42 @@ async function pickImagesFolder() {
   $('s_prep').textContent = r.error || '';
   renderAccess();
 }
+let selectedClips = [], soundCSV = '', soundAssets = [], voiceGain = 100;
+const fileTail = p => p.split(/[\\/]/).pop();
+async function addSceneClips(kind) {
+  const paths = await pywebview.api.pick_scene_videos();
+  for(const path of paths||[]) {
+    const old = selectedClips.find(c=>c.path.toLowerCase()===path.toLowerCase());
+    if(!old) selectedClips.push({path,kind,motion:'',volume:''});
+    else if(old.kind!==kind) {old.kind=kind;old.motion='';}
+  }
+  renderAccess();
+}
+async function pickSoundCSV() {
+  const p=await pywebview.api.pick_sound_timing();
+  if(p){soundCSV=p;renderAccess();}
+}
+async function pickSoundAssets() {
+  const files=await pywebview.api.pick_music_tracks();
+  for(const p of files||[]) if(!soundAssets.includes(p)) soundAssets.push(p);
+  renderAccess();
+}
+function sceneEditRows(H) {
+  H.push(row(nt('Видеосцены','Video scenes'),'','<button id="add_veo" onclick="addSceneClips(\'veo\')">'+nt('Добавить VEO','Add VEO')+'</button><button id="add_title" onclick="addSceneClips(\'title\')">'+nt('Добавить анимированные титры и коллажи','Add animated titles and collages')+'</button>'));
+  for(const [i,c] of selectedClips.entries()) {
+    const def= c.kind==='title'?nt('приближение','zoom in'):nt('без движения','no motion');
+    const sel = [['',nt('По CSV / ','CSV / ')+def],['none',nt('Без движения','None')],['in',nt('Приближение','Zoom in')],['out',nt('Отдаление','Zoom out')]].map(([k,v])=>'<option value="'+k+'"'+(c.motion===k?' selected':'')+'>'+v+'</option>').join('');
+    H.push(row((c.kind==='veo'?'VEO':nt('Титр / коллаж','Title / collage'))+' · '+esc(fileTail(c.path)),'',
+      '<select aria-label="Motion" class="sel" onchange="selectedClips['+i+'].motion=this.value">'+sel+'</select><label>'+nt('Звук клипа, %','Clip audio, %')+' <input type="number" min="0" max="100" placeholder="CSV / 0" style="max-width:88px" value="'+esc(String(c.volume))+'" oninput="selectedClips['+i+'].volume=this.value"></label><button class="ghost" onclick="selectedClips.splice('+i+',1);renderAccess()">×</button>'));
+  }
+  H.push(row(nt('Громкость озвучки','Narration volume'),'','<input aria-label="Narration volume" type="range" min="0" max="100" value="'+voiceGain+'" oninput="voiceGain=+this.value;this.nextElementSibling.textContent=this.value+\'%\'"><span>'+voiceGain+'%</span>'));
+}
+function soundEditRows(H) {
+  H.push(row(nt('2 · Тайминг музыки и звуков','2 · Music and sound timing'),'','<input type="text" readonly value="'+esc(soundCSV)+'" placeholder="CSV"><button id="sound_csv" onclick="pickSoundCSV()">'+nt('Выбрать CSV','Choose CSV')+'</button>'+(soundCSV?'<button class="ghost" onclick="soundCSV=\'\';renderAccess()">×</button>':'')));
+  H.push(row(nt('Файлы музыки и звуков','Music and sound files'),'','<button onclick="pickSoundAssets()">'+nt('Добавить аудиофайлы','Add audio files')+'</button><span>'+soundAssets.length+'</span>'+(soundAssets.length?'<button class="ghost" onclick="soundAssets=[];renderAccess()">'+nt('Очистить список','Clear list')+'</button>':'')));
+  H.push('<div class="note" style="padding:4px 20px;white-space:normal">'+nt('Аудиофайлы можно положить рядом со вторым CSV. С этим CSV музыка звучит только в заданных интервалах, обычный плейлист не играет. Оба тайминга считаются от начала видео.','Audio files can also sit next to the second CSV. It replaces the playlist and plays cues only in their scheduled intervals. Both timelines start at the beginning of the video.')+'</div>');
+}
+
 async function pickTimingFile() {
   const p = await pywebview.api.pick_timing_file();
   if (p) { timingPath = p; renderAccess(); }
@@ -846,7 +882,7 @@ let queueMode = false;
 async function startAll() {
   await saveKeys(); $('s_prep').textContent = ''; $('s_prep2').textContent = '';
   if (manualMode()) {
-    if (!audioPath || !manualFolder || !manualCount) { $('s_prep').textContent = mt('empty'); return; }
+    if (!audioPath || (!manualCount && !selectedClips.length)) { $('s_prep').textContent = nt('Выберите озвучку и добавьте папку кадров или видеосцены. Для видеосцен нужен тайминг сцен.', 'Choose narration and add an image folder or video scenes. Video scenes require scene timing.'); return; }
     queueMode = false; renderReview(null); go(5); return;
   }
   await queueRefresh();
@@ -879,12 +915,14 @@ function renderReview(script) {
   if (manualMode()) {
     $('rv_sum').innerHTML = `<div><span>${mt('service')}</span></div><div><span>${t('file_lbl')}</span><span>${esc(narrationTracks.length ? narrationTracks.join(' · ') : audioPath)}</span></div>` +
       `<div><span>${mt('folder')}</span><span>${esc(manualFolder)} · ${manualCount} ${mt('count')}</span></div>` +
+      '<div><span>'+nt('VEO / Титры и коллажи','VEO / Titles and collages')+'</span><span>'+selectedClips.filter(c=>c.kind==='veo').length+' / '+selectedClips.filter(c=>c.kind==='title').length+'</span></div>' +
+      '<div><span>'+nt('Музыка и звуки · CSV','Audio cues · CSV')+'</span><span>'+esc(soundCSV||'—')+'</span></div>' +
       `<div><span>${mt('timing')}</span><span>${timingPath ? esc(timingPath) : mt('timingNone')}</span></div>` +
       `<div><span>${mt('intro')}</span><span>${introVideo ? esc(introVideo) : mt('introNone')}</span></div>` +
       `<div><span>${mt('zoomSpeed')}</span><span>${zoomSeconds} с</span></div>` +
       `<div><span>${mt('film')}</span><span>${esc(mt(filmEffect === 'retro' ? 'filmRetro' : filmEffect === 'light' ? 'filmLight' : 'filmNone'))}${filmEffect !== 'none' ? ' · ' + filmIntensity + '%' : ''}</span></div>` +
       `<div><span>${mt('overlay')}</span><span>${overlayPath ? esc(overlayPath) + ' · ' + overlayOpacity + '% · ' + overlaySpeed + '×' : mt('overlayNone')}</span></div>` +
-      `<div><span>${t('render_music_title')}</span><span>${renderMusicTracks.length} · ${renderMusicVolume}%</span></div>` +
+      `<div><span>${t('render_music_title')}</span><span>${soundCSV ? nt('По таймингу','From cue sheet') : renderMusicTracks.length+' · '+renderMusicVolume+'%'}</span></div>` +
       `<div><span>${mt('preview')}</span><span>${manualPreview ? mt('previewOn') : mt('previewOff')}</span></div>` +
       `<div><span>${t('o_motion')}</span><span>${$('use_motion').checked ? t('rv_yes') : t('rv_no')}</span></div>` +
       `<div><span>${t('o_subs')}</span><span>${$('use_subs').checked ? t('rv_yes') : t('rv_no')}</span></div>`;
@@ -1194,8 +1232,10 @@ function renderAccess() {
     H.push(row(t('file_lbl'), '', `<input type="text" id="file_name" readonly value="${esc(audioPath)}" placeholder="${esc(t('drop_hint'))}"><button onclick="pick()">${t('pick')}</button>`));
     H.push(narrationControls());
     H.push(row(mt('folder'), '', `<input type="text" readonly value="${esc(manualFolder)}" placeholder="PNG / JPG / WEBP / MP4 / GIF"><button onclick="pickImagesFolder()">${mt('pick')}</button><span class="note">${manualCount} ${mt('count')}</span>`));
+    sceneEditRows(H);
     H.push(row(mt('intro'), '', `<input type="text" readonly value="${esc(introVideo)}" placeholder="${mt('introNone')}"><button onclick="pickIntroVideo()">${mt('introPick')}</button>${introVideo ? `<button class="ghost" onclick="clearIntroVideo()">${mt('timingClear')}</button>` : ''}`));
-    H.push(row(mt('timing'), '', `<input type="text" readonly value="${esc(timingPath)}" placeholder="${mt('timingNone')}"><button onclick="pickTimingFile()">${mt('timingPick')}</button>${timingPath ? `<button class="ghost" onclick="clearTimingFile()">${mt('timingClear')}</button>` : ''}`));
+    H.push(row(nt('1 · Тайминг сцен','1 · Scene timing'), '', `<input type="text" readonly value="${esc(timingPath)}" placeholder="${mt('timingNone')}"><button onclick="pickTimingFile()">${mt('timingPick')}</button>${timingPath ? `<button class="ghost" onclick="clearTimingFile()">${mt('timingClear')}</button>` : ''}`));
+    soundEditRows(H);
     if (manualNames.length) H.push(row(mt('focus'), '', `<select class="sel" id="focus_frame">${manualNames.map((name, i) => `<option value="${i}"${i === focusIndex ? ' selected' : ''}>${esc(name)}</option>`).join('')}</select>`));
     if (manualNames.length) H.push(`<div style="padding:12px 20px;max-width:570px"><div class="note">${mt('focusTip')}</div><div id="focus_area" onclick="chooseFocus(event)" style="position:relative;display:inline-block;max-width:100%;margin-top:8px;cursor:crosshair"><img id="focus_preview" style="display:block;max-width:100%;max-height:360px"><span id="focus_dot" style="position:absolute;width:15px;height:15px;border:2px solid white;border-radius:50%;background:#09aeca;box-shadow:0 0 3px #000;transform:translate(-50%,-50%);pointer-events:none"></span></div><div class="note" id="focus_status"></div></div>`);
     H.push(row(mt('zoomSpeed'), '', `<input id="manual_zoom_speed" type="range" min="6" max="40" step="1" value="${zoomSeconds}"><span id="manual_zoom_value">${zoomSeconds} с</span><span class="note">${mt('zoomHint')}</span>`));
@@ -1212,7 +1252,7 @@ function renderAccess() {
     H.push('<div class="note" id="manual_gpu_status" style="padding:0 24px;white-space:normal;overflow-wrap:anywhere"></div>');
     if ($('use_subs').checked) H.push(row(mt('key'), 'https://platform.openai.com/api-keys',
       keyIn('k_manual_openai', 'openai', 0, single.openai || '', t('ph_key')) + eye('k_manual_openai')));
-    H.push(`<div class="note" style="padding:12px 20px">${mt('empty')}</div>`);
+    H.push(`<div class="note" style="padding:12px 20px">${nt('Выберите озвучку и добавьте папку кадров или видеосцены. Для видеосцен нужен тайминг сцен.', 'Choose narration and add an image folder or video scenes. Video scenes require scene timing.')}</div>`);
     $('dropzone').innerHTML = `<div class="alist-in">${H.join('')}</div>`;
     if ($('focus_frame')) { $('focus_frame').addEventListener('change', e => { focusIndex = +e.target.value; loadFocusPreview(); }); loadFocusPreview(); }
     $('manual_zoom_speed').addEventListener('input', e => { zoomSeconds = +e.target.value; $('manual_zoom_value').textContent = zoomSeconds + ' с'; });
@@ -1391,7 +1431,7 @@ function applyLang() {
   drawVf(); fillStyles();
   $('hint1').textContent = t('hint1'); $('hint1').style.color = '';
   syncManualMode();
-  if (manualMode()) $('hint1').textContent = mt('empty');
+  if (manualMode()) $('hint1').textContent = nt('Выберите озвучку и добавьте папку кадров или видеосцены. Для видеосцен нужен тайминг сцен.', 'Choose narration and add an image folder or video scenes. Video scenes require scene timing.');
   $('g_title').textContent = t('frames'); $('credit').innerHTML = t('credit') + (APP_VERSION ? ` · v${APP_VERSION}` : '');
   if (cur === 4) renderAccess();
   mark();
@@ -1442,7 +1482,7 @@ async function loadVoices() {
   renderVoiceList(r.voices.map(v => ({id: v.id, name: `${v.name}${v.lang ? ' · ' + v.lang : ''}${v.gender ? ' · ' + v.gender : ''}`})));
   if (st) { st.textContent = r.voices.length ? t('voices_n').replace('{n}', r.voices.length) : t('voices_none'); st.className = 'status st ok'; }
 }
-function opts() { syncAll(); return {render_music: {tracks: renderMusicTracks.slice(), volume: renderMusicVolume}, audio: audioPath, narration: narrationTracks.length ? {tracks:narrationTracks.slice(), mode:narrationMode, timing:narrationTiming} : null, manual_folder: manualFolder, timing_file: timingPath, intro_video: introVideo, focus_points: focusPoints, zoom_seconds: zoomSeconds, film_effect: filmEffect, film_intensity: filmIntensity, overlay: overlayPath ? {path: overlayPath, opacity: overlayOpacity / 100, speed: overlaySpeed, cache: overlayCache} : null, preview: manualPreview, source, script: F.script, tts, voice: F.voice, providers: provs(), mode: mode(), use_refs: fgq() === 'quality', subtitles: $('use_subs').checked, motion: $('use_motion').checked, hd: $('use_hd').checked, qa: $('use_qa').checked, speed: $('use_speed').checked, video_first: vf(), style: styleKey, custom_style: customStyle(),
+function opts() { syncAll(); return {edit:{clips:selectedClips.map(c=>({...c})), sound_csv:soundCSV, assets:soundAssets.slice(), voice:voiceGain}, render_music: {tracks: renderMusicTracks.slice(), volume: renderMusicVolume}, audio: audioPath, narration: narrationTracks.length ? {tracks:narrationTracks.slice(), mode:narrationMode, timing:narrationTiming} : null, manual_folder: manualFolder, timing_file: timingPath, intro_video: introVideo, focus_points: focusPoints, zoom_seconds: zoomSeconds, film_effect: filmEffect, film_intensity: filmIntensity, overlay: overlayPath ? {path: overlayPath, opacity: overlayOpacity / 100, speed: overlaySpeed, cache: overlayCache} : null, preview: manualPreview, source, script: F.script, tts, voice: F.voice, providers: provs(), mode: mode(), use_refs: fgq() === 'quality', subtitles: $('use_subs').checked, motion: $('use_motion').checked, hd: $('use_hd').checked, qa: $('use_qa').checked, speed: $('use_speed').checked, video_first: vf(), style: styleKey, custom_style: customStyle(),
   rewrite: {on: rwOn(), source: rwSrc, url: F.rwUrl, text: F.rwText, engine: rwEngine, words: F.rwWords, language: F.rwLang}}; }
 
 // ===== фоновая музыка: плейлист из папки music, ползунок 0..100 (середина — тихо, низ — выключено),
@@ -1470,10 +1510,3 @@ window.addEventListener('pywebviewready', () => loadConfig(false));
 </script>
 </body>
 </html>
-
-
-
-
-
-
-

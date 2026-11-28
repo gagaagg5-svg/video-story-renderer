@@ -1,0 +1,4 @@
+filename,start_seconds,duration_seconds,volume,source_seconds,loop,fade_in,fade_out
+music.mp3,0,6,18,0,0,0.3,0.6
+knock.wav,7,0.8,55,0,0,0,0
+music.mp3,9,11,22,6,0,0.7,1

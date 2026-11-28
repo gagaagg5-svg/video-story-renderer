@@ -112,6 +112,10 @@ def frame_plan(scenes, fps, motion):
 
 
 def crop_for(scene, frame, total_frames, fps):
+    if scene.get("video_motion") in ("in","out"):
+        t = min(1.0,max(0.0,frame/max(1,total_frames-1)))
+        size = 1/(1+.04*(t if scene["video_motion"]=="in" else 1-t))
+        return ((1-size)/2,(1-size)/2,size)
     if not scene.get("zoom"):
         return (0.0, 0.0, 1.0)
     seconds = float(scene.get("zoom_seconds", 18))
@@ -509,5 +513,3 @@ def render(scenes, img_dir, videos, audio, work_dir, output, progress,
         composer.close()
         if os.path.exists(tmp):
             os.remove(tmp)
-
-

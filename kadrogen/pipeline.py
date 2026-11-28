@@ -2250,7 +2250,7 @@ def render_scene_clip(img_path, i, duration, out_path, focus=None, zoom_seconds=
             os.remove(tmp)
     return out_path
 
-def render_video_clip(src_mp4, duration, out_path):
+def render_video_clip(src_mp4, duration, out_path, video_motion=None):
     """Подогнать сгенерированный клип под длительность сцены: 1920x1080, 25 к/с, без звука.
     Если клип короче сцены — последний кадр держится до конца."""
     if os.path.exists(out_path):
@@ -2259,6 +2259,11 @@ def render_video_clip(src_mp4, duration, out_path):
     tmp = out_path + ".tmp.mp4"
     vf = (f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1,fps={FPS},"
           f"tpad=stop_mode=clone:stop_duration={duration + 1:.3f}")
+    if video_motion in ("in","out"):
+        steps = max(1,round(duration*FPS)-1)
+        frac = f"min(1,on/{steps})"
+        z = f"1+0.04*{frac}" if video_motion=="in" else f"1.04-0.04*{frac}"
+        vf += f",zoompan=z='{z}':x='(iw-iw/zoom)/2':y='(ih-ih/zoom)/2':d=1:s={W}x{H}:fps={FPS}"
     run_ffmpeg(["-i", src_mp4, "-vf", vf, "-t", f"{duration:.3f}", "-an",
                 *video_encoder_args(), tmp])
     os.replace(tmp, out_path)
@@ -2293,7 +2298,10 @@ def assemble_video(scenes, img_dir, videos, audio_path, job_dir, out_mp4, progre
         suffix = "_x" if tail else ""
         if i in videos:
             clip = os.path.join(clips_dir, f"{i:04d}_v{suffix}.mp4")
-            render_video_clip(videos[i], dur, clip)
+            if s.get("video_motion") in ("in","out"):
+                render_video_clip(videos[i], dur, clip, s["video_motion"])
+            else:
+                render_video_clip(videos[i], dur, clip)
         else:
             clip = os.path.join(clips_dir, f"{i:04d}{suffix}.mp4")
             render_scene_clip(os.path.join(img_dir, f"{i:04d}.png"), i, dur, clip,
@@ -2965,6 +2973,3 @@ if __name__ == "__main__":
     make_video(sys.argv[1], provider=arg("--provider"), mode=arg("--mode", "images"), style_key=arg("--style"),
                use_refs="--refs" in sys.argv, subtitles="--subs" in sys.argv, motion="--motion" in sys.argv,
                fastgen_quality=arg("--quality"))
-
-
-

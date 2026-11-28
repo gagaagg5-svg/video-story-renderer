@@ -60,3 +60,43 @@ with tempfile.TemporaryDirectory() as tmp:
  xml=root/'timing.xml';xml.write_text('<xmeml><sequence><rate><timebase>25</timebase></rate><media><video><track>'+''.join(f'<clipitem><start>{i*25}</start><end>{(i+1)*25}</end><in>0</in><file><name>{name}</name></file></clipitem>' for i,name in enumerate(['01.png','02.mp4','03.png']))+'</track></video></media></sequence></xmeml>')
  assert m.resolve_full_timing(paths,str(xml),3)[1]==[1,1,1]
 print('Timed animation import, CPU rendering, boundary and mute checks passed')
+
+# Two separately imported MP4s, independent timelines and actual muxed samples.
+import array, math
+import scene_edit as se
+with tempfile.TemporaryDirectory() as tmp:
+ root=Path(tmp); fake.data_dir=lambda:tmp
+ veo=root/'Вео.mp4'; title=root/'Титр.mp4'
+ fake.run_ffmpeg(['-f','lavfi','-i','color=white:s=320x180:r=25:d=2,drawbox=x=26:y=0:w=10:h=180:c=black:t=fill','-f','lavfi','-i','sine=frequency=1800:duration=2','-c:v','libx264','-c:a','aac','-shortest',veo])
+ import shutil
+ shutil.copyfile(veo,title)
+ voice=root/'voice.wav'; music=root/'music.wav'; hit=root/'hit.wav'
+ for path,hz,d in [(voice,300,4),(music,800,.6),(hit,1200,.9)]:
+  fake.run_ffmpeg(['-f','lavfi','-i',f'sine=frequency={hz}:duration={d}',path])
+ timing=root/'scenes.csv'
+ timing.write_text('filename,duration_seconds,motion,volume\nВео.mp4,2,,40\nТитр.mp4,2,,0\n',encoding='utf-8-sig')
+ sheet=root/'sound.csv'
+ sheet.write_text('filename,start_seconds,duration_seconds,volume,source_seconds,loop,fade_in,fade_out\nmusic.wav,0.1,1.5,70,0.1,1,0.05,0.1\nhit.wav,1.1,0.3,80,0,0,0,0\nmusic.wav,3,0.3,70,0,0,0,0\n')
+ edit={'clips':[{'path':str(title),'kind':'title'},{'path':str(veo),'kind':'veo'}],'sound_csv':str(sheet),'voice':50}
+ assert m.list_images(str(root),edit['clips']).count(str(veo))==1
+ assert se.clip_settings([str(veo),str(title)],str(timing),edit)[str(title)][0]=='in'
+ output=m.make_video(str(voice),'',timing_file=str(timing),edit=edit)
+ raw=subprocess.check_output([ffmpeg,'-v','error','-i',output,'-f','rawvideo','-pix_fmt','gray','pipe:1'])
+ def edge(n):
+  row=raw[(n*180+90)*320:(n*180+90)*320+320]
+  return next(i for i,v in enumerate(row) if v<48)
+ assert edge(0)==edge(48) and edge(50)-edge(99)>=3, [edge(i) for i in [0,48,50,99]]
+ pcm=array.array('h',subprocess.check_output([ffmpeg,'-v','error','-i',output,'-vn','-f','s16le','-ac','1','-ar','12000','pipe:1']))
+ def level(t,hz):
+  a=pcm[round(t*12000):round(t*12000)+1200]
+  return 2*abs(sum(x*complex(math.cos(i*hz*math.tau/12000),math.sin(i*hz*math.tau/12000)) for i,x in enumerate(a)))/len(a)
+ assert level(1.15,800)>500 and level(1.15,1200)>500 and level(1.15,1800)>300
+ assert level(2.3,800)<25 and level(2.3,1800)<25 and level(2.3,300)>400
+ assert level(3.06,800)>500
+ # Preview joins the right source time slices across removed portions.
+ d=root/'preview';d.mkdir()
+ name=se.mix(d,str(voice),0,[(str(hit),3,.35,50,0,0,0,False)],[(0,.4),(3,3.4)],lambda *a:None)
+ assert abs(fake.audio_duration(name)-.8)<.002
+ pcm=array.array('h',subprocess.check_output([ffmpeg,'-v','error','-i',name,'-f','s16le','-ac','1','-ar','12000','pipe:1']))
+ assert level(.15,1200)<20 and level(.45,1200)>400
+print('Typed videos, independent motion, mixed audio cues, overlap, gap and preview passed')

@@ -95,6 +95,7 @@ jobs:
           Copy-Item "СВОИ_ИЗОБРАЖЕНИЯ_README.txt" dist/KadroGen/
           Copy-Item packaging/START_HERE_RU.txt dist/KadroGen/
           Copy-Item packaging/narration_timing_example.csv dist/KadroGen/
+          Copy-Item packaging/Timing dist/KadroGen/Timing -Recurse
       - name: Test compiled EXE with images, CSV and FFmpeg
         shell: pwsh
         run: |
@@ -116,9 +117,3 @@ jobs:
           path: kadrogen/KadroGen-Windows-Images-Timing.zip
           retention-days: 14
           if-no-files-found: error
-
-
-
-
-
-
